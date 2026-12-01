@@ -166,7 +166,7 @@ class bo_general
     WHERE pl.c_local='" . $cc_local . "' and pl.c_mes between 1 and 12
     and pl.flag_cierre_compras='&' order by pl.c_ano desc,
     pl.c_mes desc";
-        echo $sql;
+        //echo $sql;
         return $this->dao->consulta($sql);
     }
 

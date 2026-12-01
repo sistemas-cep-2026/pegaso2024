@@ -286,7 +286,9 @@ $path_general = BASE_MAIN_PATH;
 
 
     <script src="<?php echo url('js/print.js?ver=' . filemtime($path_general . 'js/print.js')); ?>"></script>
-    <script src="<?php echo $url_js ?>?ver=<?php echo filemtime($path_general . $url_js); ?>"></script>
+    <?php if ($url_js !== '' && is_file($path_general . $url_js)) { ?>
+        <script src="<?php echo $url_js ?>?ver=<?php echo filemtime($path_general . $url_js); ?>"></script>
+    <?php } ?>
 </body>
 
 </html>

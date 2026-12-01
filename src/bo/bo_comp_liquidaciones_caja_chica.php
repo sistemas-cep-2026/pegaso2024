@@ -120,7 +120,7 @@ class bo_comp_liquidaciones_caja_chica
         c.c_liquidacion_caja_chica + ' => ' +
         dbo.fc_fecha_texto(c.fecha_operacion) + ' ** MONTO=> ' +
         CAST((c.monto  +c.monto_apertura) AS VARCHAR) +' ** RENDIDO=>'+
-		CAST(SUM(dc.total) AS VARCHAR) AS caja_chica
+		ISNULL(CAST(SUM(dc.total) AS VARCHAR),0) AS caja_chica
         FROM liquidaciones_caja_chica c 
 		inner join personas p 
 		on c.c_persona=p.c_persona
