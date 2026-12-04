@@ -9,7 +9,7 @@ $bo_itemguia= new bo_alm_items_guias_de_salida();
 
 $ent_itemguia= new alm_items_guias_de_salida();
 
-$cc_guia=s_crypt($_REQUEST["cc_guia"],'out');
+$cc_guia=s_crypt($_REQUEST["cc_guia"] ?? '', 'out');
 
 $ent_itemguia->setCc_guia($cc_guia);
 $data_deta=$bo_itemguia->ListarIdGuia($ent_itemguia);

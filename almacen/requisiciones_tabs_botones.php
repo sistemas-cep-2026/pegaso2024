@@ -9,7 +9,7 @@ $bo_alm_items_requisicion = new bo_alm_items_requisicion();
 
 $ent_requisicion = new alm_items_requisicion();
 
-$cc_requisicion = s_crypt($_REQUEST["cc_requisicion"], 'out');
+$cc_requisicion = s_crypt($_REQUEST["cc_requisicion"] ?? '', 'out');
  
 $ent_requisicion->setCc_requisicion($cc_requisicion);
 $data_deta = $bo_alm_items_requisicion->ListarIdGuia($ent_requisicion);

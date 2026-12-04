@@ -19,6 +19,7 @@ $data_bancos    = $bo_general->ListarcuentasBancarias(s_local_vinculado(), '', '
 $opc = isset($_REQUEST['opc']) ? s_crypt($_REQUEST['opc'], 'out') : 'I';
 $cc_caja_chica = isset($_REQUEST['cc_caja_chica']) ? s_crypt($_REQUEST['cc_caja_chica'], 'out') : '';
 $option = "NUEVA CAJA CHICA";
+$banco_cta = '';   // en NUEVA no hay banco seleccionado; en MODIFICAR se llena abajo
 if ($opc == 'U') {
     $ent_cajachica->setCc_caja_chica($cc_caja_chica);
     $dat_ac = $bo_cajachica->listarID($ent_cajachica);

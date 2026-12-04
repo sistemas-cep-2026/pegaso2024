@@ -80,6 +80,48 @@ if (!defined('CERTIFICADOS_DIR')) {
 }
 
 /*
+ * Archivos del PORTAL DEL COLEGIADO (trámites descargados con tramite/tram_col_*).
+ *   *_DIR  Carpeta FÍSICA donde PEGASO guarda la copia (192.168.88.9, D:\portaldelcolegiado\documentos y \fotos).
+ *          PEGASO ESCRIBE aquí: la cuenta de Apache necesita permiso de MODIFICAR.
+ *   *_URL  Dirección de ORIGEN desde donde se copian, terminada en "/". El nombre del
+ *          archivo (campo documento / foto) se agrega al final.
+ *          Ej.: 'https://portal.cep.org.pe/files/expedientes/'
+ *          Vacío = todavía sin origen: los datos se descargan y los archivos quedan
+ *          "pendientes" hasta completar estas constantes (el botón los reintenta).
+ *   Se pueden redefinir en util/config.php ANTES de cargar este archivo.
+ */
+if (!defined('PORTAL_EXPEDIENTES_DIR')) {
+    define('PORTAL_EXPEDIENTES_DIR', '//192.168.88.9/portaldelcolegiado/documentos');
+}
+if (!defined('PORTAL_FOTOS_DIR')) {
+    define('PORTAL_FOTOS_DIR', '//192.168.88.9/portaldelcolegiado/fotos');
+}
+if (!defined('PORTAL_EXPEDIENTES_URL')) {
+    define('PORTAL_EXPEDIENTES_URL', '');   // <<< COMPLETAR: origen de los PDF
+}
+if (!defined('PORTAL_FOTOS_URL')) {
+    define('PORTAL_FOTOS_URL', '');         // <<< COMPLETAR: origen de las fotos
+}
+
+/*
+ * API firmada del portal (portalcep/public/api_tramite_archivo.php). Definir en util/config.php:
+ *   PORTAL_API_URL    dirección completa de api_tramite_archivo.php
+ *   PORTAL_API_CLAVE  la MISMA clave que PEGASO_API_CLAVE del .env del portal (64 caracteres).
+ *                     Es un secreto: no subirlo a git ni enviarlo por chat o correo.
+ *   QPDF_BIN          ruta de qpdf.exe, con barras "/". Une la ficha y el PDF del colegiado.
+ * Vacías = los datos se descargan igual y los archivos quedan pendientes (el botón los reintenta).
+ */
+if (!defined('PORTAL_API_URL')) {
+    define('PORTAL_API_URL', '');
+}
+if (!defined('PORTAL_API_CLAVE')) {
+    define('PORTAL_API_CLAVE', '');
+}
+if (!defined('QPDF_BIN')) {
+    define('QPDF_BIN', '');
+}
+
+/*
  * Vigencia máxima (segundos) de un enlace firmado para otros sistemas (portal del colegiado,
  * buscador público). Un enlace con vencimiento mayor se rechaza aunque la firma sea correcta.
  */
@@ -195,6 +237,33 @@ function u_file_perfiles()
             'imagen'       => array('convertir' => 'jpeg', 'calidad' => 85),
             'msg_formato'  => 'Formato no permitido. Solo se aceptan JPG, JPEG o PNG.',
             'msg_invalido' => 'El archivo subido no es una imagen válida.',
+        ),
+
+        // PDF del trámite del portal del colegiado (tram_conceptos_detalle.documento).
+        // Lo copia tramite/tram_col_descargar.php y lo muestra comun/api_portal.php.
+        'portal_expediente' => array(
+            'etiqueta'     => 'PDF',
+            'extensiones'  => array('pdf'),
+            'mimes'        => array('application/pdf'),
+            'max_bytes'    => 50 * 1024 * 1024,
+            'carpeta'      => null,
+            'ruta_base'    => PORTAL_EXPEDIENTES_DIR,
+            'visor'        => 'comun/api_portal.php',
+            'sobrescribir' => false,
+            'imagen'       => null,
+        ),
+
+        // Foto del trámite del portal del colegiado (tram_conceptos_detalle.foto).
+        'portal_foto' => array(
+            'etiqueta'     => 'JPG o PNG',
+            'extensiones'  => array('jpg', 'jpeg', 'png'),
+            'mimes'        => array('image/jpeg', 'image/png'),
+            'max_bytes'    => 5 * 1024 * 1024,
+            'carpeta'      => null,
+            'ruta_base'    => PORTAL_FOTOS_DIR,
+            'visor'        => 'comun/api_portal.php',
+            'sobrescribir' => false,
+            'imagen'       => null,
         ),
 
         /* PLANTILLA para un tipo nuevo (copiar, descomentar y ajustar):
@@ -947,3 +1016,368 @@ function u_file_api_verificar($tipo, $validar = 'u_file_id_valido')
     return $id;
 }
 
+/* ---------------------------------------------------------------------------
+ * Portal del colegiado: copia de archivos (tramite/tram_col_descargar.php)
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Nombre de archivo del portal válido para el perfil (solo letras, números, _ - .).
+ * Devuelve el nombre o '' si no es válido.
+ */
+function u_file_portal_nombre_valido($tipo, $nombre)
+{
+    $nombre = trim((string) $nombre);
+    if ($nombre === '' || strlen($nombre) > 120 || !preg_match('/^[A-Za-z0-9_.-]+$/', $nombre) || strpos($nombre, '..') !== false) {
+        return '';
+    }
+    $p = u_file_perfil($tipo);
+    $ext = strtolower(pathinfo($nombre, PATHINFO_EXTENSION));
+    return in_array($ext, $p['extensiones'], true) ? $nombre : '';
+}
+
+/**
+ * Copia un archivo del portal (PORTAL_*_URL + nombre) a su carpeta (PORTAL_*_DIR).
+ *   $tipo: 'portal_expediente' | 'portal_foto'
+ * Devuelve: 'existe'    ya estaba copiado (no se vuelve a bajar)
+ *           'copiado'   se copió ahora
+ *           'pendiente' todavía no hay URL de origen configurada
+ * Lanza Exception con el motivo si falla (nombre inválido, no encontrado, tamaño, formato...).
+ */
+function u_file_portal_copiar($tipo, $nombre)
+{
+    if (!in_array($tipo, array('portal_expediente', 'portal_foto'), true)) {
+        throw new Exception("Tipo de archivo del portal no válido.");
+    }
+    $nombre = u_file_portal_nombre_valido($tipo, $nombre);
+    if ($nombre === '') {
+        throw new Exception("Nombre de archivo no válido.");
+    }
+    $p = u_file_perfil($tipo);
+    $dir = u_file_carpeta($tipo, null, true);
+    $destino = $dir . $nombre;
+    if (is_file($destino)) {
+        return 'existe';
+    }
+
+    $base = trim((string) ($tipo === 'portal_expediente' ? PORTAL_EXPEDIENTES_URL : PORTAL_FOTOS_URL));
+    if ($base === '') {
+        return 'pendiente';
+    }
+    if (!preg_match('#^https?://#i', $base)) {
+        throw new Exception("La URL de origen no es válida.");
+    }
+    if (!function_exists('curl_init')) {
+        throw new Exception("El servidor no tiene cURL habilitado.");
+    }
+
+    $temporal = $destino . '.part';
+    $fh = @fopen($temporal, 'wb');
+    if (!$fh) {
+        throw new Exception("No se pudo escribir en la carpeta de destino.");
+    }
+    $ch = curl_init(rtrim($base, '/') . '/' . rawurlencode($nombre));
+    curl_setopt_array($ch, array(
+        CURLOPT_FILE           => $fh,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS      => 3,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT        => 180,
+        CURLOPT_FAILONERROR    => true,
+    ));
+    $ok     = curl_exec($ch);
+    $codigo = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $error  = curl_error($ch);
+    curl_close($ch);
+    fclose($fh);
+
+    try {
+        if (!$ok || $codigo !== 200) {
+            throw new Exception($codigo === 404 ? "No existe en el portal." : "No se pudo descargar (" . ($codigo ?: $error) . ").");
+        }
+        $tam = (int) @filesize($temporal);
+        if ($tam <= 0) {
+            throw new Exception("El archivo descargado está vacío.");
+        }
+        if ($p['max_bytes'] > 0 && $tam > $p['max_bytes']) {
+            throw new Exception("El archivo supera " . u_file_tamano_texto($p['max_bytes']) . ".");
+        }
+        $mime = u_file_detectar_mime($temporal);
+        if ($mime === '' && $tipo === 'portal_expediente') {
+            $f = @fopen($temporal, 'rb');
+            $mime = ($f && fread($f, 5) === '%PDF-') ? 'application/pdf' : '';
+            if ($f) {
+                fclose($f);
+            }
+        }
+        if (!in_array($mime, $p['mimes'], true)) {
+            throw new Exception("El archivo descargado no es " . $p['etiqueta'] . ".");
+        }
+        if (!@rename($temporal, $destino)) {
+            throw new Exception("No se pudo guardar el archivo.");
+        }
+    } catch (Exception $e) {
+        @unlink($temporal);
+        throw $e;
+    }
+    return 'copiado';
+}
+
+/* ---------------------------------------------------------------------------
+ * Portal del colegiado: descarga con enlace firmado + unión de PDF con qpdf
+ * (la llama tramite/tram_col_descargar.php). Constantes: PORTAL_API_URL,
+ * PORTAL_API_CLAVE y QPDF_BIN (ver arriba).
+ * ------------------------------------------------------------------------- */
+
+/** true si están PORTAL_API_URL y PORTAL_API_CLAVE (mínimo 32 caracteres). */
+function u_file_portal_api_lista()
+{
+    return preg_match('#^https?://#i', trim((string) PORTAL_API_URL)) === 1
+        && strlen(trim((string) PORTAL_API_CLAVE)) >= 32;
+}
+
+/**
+ * Enlace firmado a la API del portal. Vence en 5 minutos.
+ *   $t: 'ficha' (PDF con los datos del formulario) | 'pdf' (lo que subió el colegiado) | 'foto'
+ * Devuelve '' si los datos no son válidos o la API no está configurada.
+ */
+function u_file_portal_url($cc_detalle, $t)
+{
+    $d = (string) $cc_detalle;
+    if (!ctype_digit($d) || !in_array($t, array('ficha', 'pdf', 'foto'), true) || !u_file_portal_api_lista()) {
+        return '';
+    }
+    $exp   = time() + 300;
+    $firma = hash_hmac('sha256', 'pegaso|' . $t . '|' . $d . '|' . $exp, trim((string) PORTAL_API_CLAVE));
+    return trim((string) PORTAL_API_URL) . '?' . http_build_query(array('d' => $d, 't' => $t, 'exp' => $exp, 'firma' => $firma));
+}
+
+/** Archivo temporal LOCAL (no en la carpeta de red). */
+function u_file_portal_temporal()
+{
+    $tmp = @tempnam(sys_get_temp_dir(), 'pcep');
+    if ($tmp === false) {
+        throw new Exception("No se pudo crear un archivo temporal.");
+    }
+    return $tmp;
+}
+
+/** Baja un archivo de la API del portal a $destino (temporal). Lanza Exception con el motivo. */
+function u_file_portal_bajar($cc_detalle, $t, $destino, $max_bytes)
+{
+    $url = u_file_portal_url($cc_detalle, $t);
+    if ($url === '') {
+        throw new Exception("La API del portal no está configurada.");
+    }
+    if (!function_exists('curl_init')) {
+        throw new Exception("El servidor no tiene cURL habilitado.");
+    }
+    $fh = @fopen($destino, 'wb');
+    if (!$fh) {
+        throw new Exception("No se pudo escribir el archivo temporal.");
+    }
+    $ch = curl_init($url);
+    $opciones = array(
+        CURLOPT_FILE           => $fh,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS      => 2,
+        CURLOPT_CONNECTTIMEOUT => 15,
+        CURLOPT_TIMEOUT        => 120,
+        CURLOPT_FAILONERROR    => true,
+    );
+    if ((int) $max_bytes > 0) {
+        $opciones[CURLOPT_MAXFILESIZE] = (int) $max_bytes;
+    }
+    if (defined('CURLOPT_PROTOCOLS')) {
+        $opciones[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+        $opciones[CURLOPT_REDIR_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+    }
+    curl_setopt_array($ch, $opciones);
+    $ok     = curl_exec($ch);
+    $codigo = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $error  = curl_error($ch);
+    curl_close($ch);
+    fclose($fh);
+
+    if (!$ok || $codigo !== 200) {
+        $motivos = array(
+            400 => "El portal rechazó la solicitud.",
+            403 => "El portal rechazó la firma (revise PORTAL_API_CLAVE y la hora del servidor).",
+            404 => "No existe en el portal.",
+            503 => "El portal no tiene configurada su clave (PEGASO_API_CLAVE).",
+        );
+        if (isset($motivos[$codigo])) {
+            throw new Exception($motivos[$codigo]);
+        }
+        error_log("u_file_portal_bajar: d=" . $cc_detalle . " t=" . $t . " http=" . $codigo . " " . $error);
+        throw new Exception("No se pudo conectar con el portal (" . ($codigo ?: $error) . ").");
+    }
+    clearstatcache(true, $destino);
+    $tam = (int) @filesize($destino);
+    if ($tam <= 0) {
+        throw new Exception("El portal devolvió un archivo vacío.");
+    }
+    if ((int) $max_bytes > 0 && $tam > (int) $max_bytes) {
+        throw new Exception("El archivo supera " . u_file_tamano_texto($max_bytes) . ".");
+    }
+}
+
+/** true si el archivo empieza como PDF (%PDF- en los primeros 1024 bytes). */
+function u_file_es_pdf($ruta)
+{
+    $f = @fopen($ruta, 'rb');
+    if (!$f) {
+        return false;
+    }
+    $inicio = (string) fread($f, 1024);
+    fclose($f);
+    return strpos($inicio, '%PDF-') !== false;
+}
+
+/**
+ * Une varios PDF en $salida con qpdf (QPDF_BIN), en el orden recibido.
+ * Lanza Exception si qpdf no está o falla. qpdf termina con 0 (bien) o 3 (bien, con avisos).
+ */
+function u_file_pdf_unir(array $entradas, $salida)
+{
+    $bin = trim((string) QPDF_BIN);
+    if ($bin === '' || !is_file($bin)) {
+        throw new Exception("No se encontró qpdf (revise QPDF_BIN en util/config.php).");
+    }
+    if (!function_exists('proc_open')) {
+        throw new Exception("El servidor no permite ejecutar qpdf (proc_open deshabilitado).");
+    }
+    // Arreglo de argumentos (PHP 7.4+): no pasa por la consola, así que no hay problema con espacios ni comillas.
+    $cmd = array_merge(array($bin, '--no-warn', '--empty', '--pages'), array_values($entradas), array('--', $salida));
+    $log = u_file_portal_temporal();
+    $proc = @proc_open($cmd, array(0 => array('pipe', 'r'), 1 => array('file', $log, 'w'), 2 => array('file', $log, 'a')), $pipes);
+    if (!is_resource($proc)) {
+        @unlink($log);
+        throw new Exception("No se pudo ejecutar qpdf.");
+    }
+    fclose($pipes[0]);
+    $codigo = proc_close($proc);
+    $texto = trim((string) @file_get_contents($log, false, null, 0, 2000));
+    @unlink($log);
+
+    clearstatcache(true, $salida);
+    if (!in_array($codigo, array(0, 3), true) || !is_file($salida) || !u_file_es_pdf($salida)) {
+        error_log("u_file_pdf_unir: qpdf terminó con " . $codigo . " " . $texto);
+        throw new Exception("qpdf no pudo unir los PDF (código " . $codigo . ").");
+    }
+}
+
+/** Copia $origen a $destino (carpeta de red) pasando por un .part. No pisa un archivo existente. */
+function u_file_portal_guardar($origen, $destino)
+{
+    if (is_file($destino)) {
+        return;
+    }
+    $parte = $destino . '.part';
+    if (!@copy($origen, $parte)) {
+        @unlink($parte);
+        throw new Exception("No se pudo guardar el archivo en la carpeta de destino.");
+    }
+    if (!@rename($parte, $destino)) {
+        @unlink($parte);
+        throw new Exception("No se pudo guardar el archivo en la carpeta de destino.");
+    }
+}
+
+/**
+ * PDF único del trámite en PORTAL_EXPEDIENTES_DIR\<documento>: ficha (datos del formulario)
+ * + documento que subió el colegiado.
+ * Devuelve: 'existe'    ya estaba (no se vuelve a bajar)
+ *           'unido'     se guardó el PDF único
+ *           'sin_unir'  qpdf falló: se guardó el documento original y aparte <nombre>_ficha.pdf
+ *           'pendiente' falta configurar PORTAL_API_URL / PORTAL_API_CLAVE / QPDF_BIN
+ * Lanza Exception con el motivo si falla (no se guarda nada y se reintenta la próxima vez).
+ */
+function u_file_portal_expediente($cc_detalle, $documento)
+{
+    $nombre = u_file_portal_nombre_valido('portal_expediente', $documento);
+    if ($nombre === '') {
+        throw new Exception("Nombre de PDF no válido.");
+    }
+    $p = u_file_perfil('portal_expediente');
+    $dir = u_file_carpeta('portal_expediente', null, true);
+    $destino = $dir . $nombre;
+    if (is_file($destino)) {
+        return 'existe';
+    }
+    if (!u_file_portal_api_lista() || trim((string) QPDF_BIN) === '') {
+        return 'pendiente';
+    }
+    if (!is_file(trim((string) QPDF_BIN))) {
+        throw new Exception("No se encontró qpdf (revise QPDF_BIN en util/config.php).");
+    }
+
+    $t_ficha = u_file_portal_temporal();
+    $t_doc   = u_file_portal_temporal();
+    $t_unido = u_file_portal_temporal();
+    try {
+        u_file_portal_bajar($cc_detalle, 'ficha', $t_ficha, 10 * 1024 * 1024);
+        if (!u_file_es_pdf($t_ficha)) {
+            throw new Exception("La ficha recibida no es PDF.");
+        }
+        u_file_portal_bajar($cc_detalle, 'pdf', $t_doc, $p['max_bytes']);
+        if (!u_file_es_pdf($t_doc)) {
+            throw new Exception("El documento recibido no es PDF.");
+        }
+
+        try {
+            @unlink($t_unido);   // qpdf crea el archivo de salida
+            u_file_pdf_unir(array($t_ficha, $t_doc), $t_unido);
+            clearstatcache(true, $t_unido);
+            if ($p['max_bytes'] > 0 && (int) filesize($t_unido) > $p['max_bytes']) {
+                throw new Exception("El PDF unido supera " . u_file_tamano_texto($p['max_bytes']) . ".");
+            }
+        } catch (Exception $e) {
+            // No se pudo unir: se guardan los dos por separado para no perder el documento.
+            error_log("u_file_portal_expediente: d=" . $cc_detalle . " " . $e->getMessage());
+            $ficha = pathinfo($nombre, PATHINFO_FILENAME) . '_ficha.pdf';
+            u_file_portal_guardar($t_ficha, $dir . $ficha);
+            u_file_portal_guardar($t_doc, $destino);
+            return 'sin_unir';
+        }
+        u_file_portal_guardar($t_unido, $destino);
+        return 'unido';
+    } finally {
+        @unlink($t_ficha);
+        @unlink($t_doc);
+        @unlink($t_unido);
+    }
+}
+
+/**
+ * Foto del trámite en PORTAL_FOTOS_DIR\<foto>.
+ * Devuelve 'existe' | 'copiado' | 'pendiente' (API sin configurar). Lanza Exception si falla.
+ */
+function u_file_portal_foto($cc_detalle, $foto)
+{
+    $nombre = u_file_portal_nombre_valido('portal_foto', $foto);
+    if ($nombre === '') {
+        throw new Exception("Nombre de foto no válido.");
+    }
+    $p = u_file_perfil('portal_foto');
+    $dir = u_file_carpeta('portal_foto', null, true);
+    $destino = $dir . $nombre;
+    if (is_file($destino)) {
+        return 'existe';
+    }
+    if (!u_file_portal_api_lista()) {
+        return 'pendiente';
+    }
+    $tmp = u_file_portal_temporal();
+    try {
+        u_file_portal_bajar($cc_detalle, 'foto', $tmp, $p['max_bytes']);
+        $info = @getimagesize($tmp);
+        $mime = is_array($info) ? (string) $info['mime'] : '';
+        if (!in_array($mime, $p['mimes'], true)) {
+            throw new Exception("La foto recibida no es " . $p['etiqueta'] . ".");
+        }
+        u_file_portal_guardar($tmp, $destino);
+        return 'copiado';
+    } finally {
+        @unlink($tmp);
+    }
+}
